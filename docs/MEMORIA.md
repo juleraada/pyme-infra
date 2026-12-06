@@ -316,6 +316,13 @@ backend -> db:3306 rc=0
 - No se ha modificado `/etc/ssh/sshd_config`.
 - fail2ban ya estaba activo; no se ha tocado.
 
+### 7.5 Actualizaciones del sistema
+
+Se aplicaron las actualizaciones disponibles con `apt-get upgrade` (0 paquetes
+pendientes al finalizar). Se instaló el kernel `7.0.0-1021-aws`; el sistema
+sigue ejecutando `7.0.0-1018-aws` hasta el próximo reinicio, que se hará en una
+ventana de mantenimiento para no cambiar la IP pública sin coordinación.
+
 ## 8. Incidencias y soluciones
 
 ### Incidencia 1 — Error 1045 en Joomla y Gitea (crítica)
