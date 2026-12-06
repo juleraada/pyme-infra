@@ -511,8 +511,8 @@ SSH NUEVA OK: EC2PRO
 
 Desde el equipo de desarrollo, tras activar UFW:
 
-- `8081` respondió `400` (Nextcloud rechaza el dominio IP; es esperado, la URL
-  válida es `nextcloud.local`). Esto demuestra conectividad.
+- `8081` respondió `200` (se añadió la IP pública a `trusted_domains` para
+  facilitar las pruebas). Esto demuestra conectividad.
 - `3000`, `8080`, `3001` y `2222` no recibieron tráfico en el servidor porque el
   **Security Group de AWS** aún no los permite desde esa IP. No es un fallo del
   despliegue: las pruebas locales y el `nat DOCKER` confirman que los servicios
