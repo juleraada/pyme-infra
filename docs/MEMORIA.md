@@ -1,105 +1,121 @@
 # Memoria técnica — Despliegue de servicios empresariales virtualizados
 
-**Proyecto:** PYME con Joomla, Gitea y Nextcloud sobre Docker Compose
-**Plataforma:** AWS EC2, Ubuntu Server 26.04 LTS
-**Fecha:** 6 de diciembre de 2026
-**Repositorio:** `pyme-infra` (Git local; remoto pendiente)
+**Proyecto:** PYME con Joomla, Gitea y Nextcloud sobre Docker Compose<br>
+**Plataforma:** AWS EC2, Ubuntu Server 26.04 LTS<br>
+**Fecha:** 7 de diciembre de 2026<br>
+**IP pública:** `98.94.7.190` (no elástica; cambia si se detiene y arranca la instancia)<br>
+**Repositorio:** `pyme-infra` (Git local; remoto y push pendientes)
 
 ---
 
 ## 1. Resumen ejecutivo
 
 Se ha desplegado una infraestructura para una pequeña empresa con tres servicios
-independientes y una base de datos común:
+independientes, una base de datos común y un reverse proxy HTTPS:
 
 - **Joomla 5.4.12** como web corporativa.
 - **Gitea 28.4.0** como herramienta de TI para alojar repositorios Git.
 - **Nextcloud 35.0.3** como repositorio documental, con grupos y carpetas
   compartidas con permisos diferenciados.
 - **MariaDB 11.8.10** con una base de datos y un usuario por servicio.
+- **Nginx** como reverse proxy HTTPS, con un certificado autofirmado multi-SAN.
 - **Uptime Kuma** y **fail2ban** ya estaban desplegados y se han mantenido sin
   cambios (no forman parte del alcance mínimo implementado).
 
-Todo el despliegue es reproducible con Docker Compose, un fichero `.env` para
-secretos, scripts de inicialización y un firewall UFW con allowlist para Docker.
+El resultado final publica únicamente **80/tcp, 443/tcp y 2222/tcp**. Joomla,
+Nextcloud y Uptime Kuma ya no exponen puertos propios; Gitea conserva el 2222
+para SSH de Git. Todo el tráfico web entra por nginx, que termina TLS y redirige
+HTTP a HTTPS con un `301`. La base de datos sigue aislada en una red Docker
+interna, sin puertos publicados.
+
+Verificación final: los cuatro nombres responden **200** por HTTPS, HTTP devuelve
+**301**, los puertos antiguos **8080/8081/3000/3001 no responden** y la base de
+datos no es accesible desde el exterior.
 
 ## 2. Alcance
 
-Se han cubierto únicamente los **requisitos mínimos** del enunciado:
+Se han cubierto los **requisitos mínimos** del enunciado y se ha añadido el
+reverse proxy HTTPS como mejora de seguridad y de presentación:
 
-- Tres servicios accesibles por nombre y en puertos distintos.
-- Base de datos en red interna, sin acceso desde fuera.
-- Tres perfiles con roles distintos en cada servicio.
-- Nextcloud con dos grupos y dos carpetas compartidas con permisos distintos.
-- Usuario administrador no root con SSH por clave.
-- Firewall activo con denegación por defecto.
-- Secretos fuera del repositorio.
-- Sistema actualizado.
-- Despliegue reproducible desde Git.
+| Requisito | Estado |
+|---|---|
+| Tres servicios accesibles por nombre | Cumplido (`joomla.local`, `gitea.local`, `nextcloud.local`) |
+| Base de datos en red interna | Cumplido: `backend` con `internal: true`, sin `ports` |
+| Tres perfiles con roles distintos por servicio | Cumplido en Joomla, Gitea y Nextcloud |
+| Nextcloud con dos grupos y dos carpetas | Cumplido: `editores`/`lectores`, `Documentacion`/`Edicion` |
+| Usuario administrador no root con SSH por clave | Cumplido: `EC2PRO`, sin modificar `sshd_config` |
+| Firewall activo con denegación por defecto | Cumplido: UFW + `DOCKER-USER` |
+| Secretos fuera del repositorio | Cumplido: `.env`, `*.pem`, `*.key`, `certs/`, `*.bak` |
+| Sistema actualizado | Cumplido: kernel `7.0.0-1021-aws` en ejecución |
+| Despliegue reproducible desde Git | Cumplido en local; falta remoto/push |
+| HTTPS por nombre | Ampliación: nginx, certificado multi-SAN y 301 |
 
-No se han realizado ampliaciones: no hay reverse proxy, HTTPS, copias de
-seguridad ni identidad centralizada. Uptime Kuma y fail2ban son preexistentes.
+Quedan fuera del alcance mínimo: copias de seguridad automatizadas, identidad
+centralizada (LDAP/SSO), alta disponibilidad, certificado de una CA pública y
+endurecimiento adicional del host.
 
 ## 3. Arquitectura
 
-```mermaid
-flowchart TB
-    U["Usuario / navegador"] -->|"22/tcp"| SSH["SSH (EC2PRO)"]
-    U -->|"8080/tcp"| J["Joomla 5"]
-    U -->|"3000/tcp + 2222/tcp"| G["Gitea"]
-    U -->|"8081/tcp"| N["Nextcloud"]
-    U -->|"3001/tcp"| K["Uptime Kuma"]
-
-    subgraph EC2["EC2 Ubuntu · 54.234.247.236"]
-        subgraph FE["red frontend (bridge)"]
-            J
-            G
-            N
-            K
-        end
-        subgraph BE["red backend (internal: true)"]
-            DB[("MariaDB 11")]
-        end
-        J --- DB
-        G --- DB
-        N --- DB
-    end
+```text
+                         Internet
+                            │
+          ┌─────────────────┼──────────────────┐
+          │ 22/tcp          │ 80/443/tcp       │ 2222/tcp
+          ▼                 ▼                  ▼
+   SSH del host        Nginx (TLS)         Gitea SSH
+   (EC2PRO)                 │                  │
+                            │                  │
+        ┌───────────┬───────┼────────┬─────────┘
+        ▼           ▼       ▼        ▼
+     Joomla      Gitea  Nextcloud  Kuma        red frontend
+        │           │       │
+        └───────────┴───────┴──────────► MariaDB
+                                          red backend (internal)
 ```
 
 Decisiones de diseño:
 
 - **Una sola instancia de MariaDB** con tres bases de datos y tres usuarios
-  independientes, en lugar de tres contenedores de base de datos. Reduce consumo
-  (2 GB de RAM) y cumple el aislamiento lógico.
+  independientes. Reduce el consumo (2 GB de RAM) y mantiene el aislamiento
+  lógico.
 - **Red `backend` interna**: `internal: true` elimina la puerta de enlace y el
   NAT; la base de datos no es alcanzable desde fuera de Docker. Solo Joomla,
   Gitea y Nextcloud están conectados a ella.
 - **Red `frontend`**: salida a Internet para que las aplicaciones puedan
-  descargar dependencias (por ejemplo, la app `groupfolders` de Nextcloud).
-- **Sin reverse proxy**: cada servicio publica su propio puerto, como permite el
-  enunciado.
+  descargar dependencias (por ejemplo, la app `groupfolders` de Nextcloud) y
+  comunicación con nginx por nombre de servicio.
+- **Nginx como único punto de entrada web**: publica 80/443 y enruta por
+  `server_name`; las aplicaciones usan `expose`, no `ports`.
+- **TLS con certificado autofirmado multi-SAN**: válido para los cuatro nombres,
+  sin depender de una CA pública. En producción se sustituiría por Let's Encrypt.
+- **Resolución por `/etc/hosts`**: no se despliega dnsmasq; los nombres se
+  resuelven en el servidor (`127.0.0.1`) y en el equipo cliente (IP pública).
+- **Gitea SSH en 2222**: único puerto no web publicado, necesario para `git clone`
+  y `git push` por SSH.
 
 ## 4. Nombres, IPs y puertos
 
-| Elemento | Nombre / contenedor | IP interna | Puerto host | URL |
+| Elemento | Contenedor | Puerto interno | Puerto publicado | URL / uso |
 |---|---|---|---|---|
-| Joomla | `pyme-joomla-1` | 172.19.0.4 (backend) / 172.18.0.4 (frontend) | 8080 | http://joomla.local:8080 |
-| Gitea web | `pyme-gitea-1` | 172.19.0.5 / 172.18.0.5 | 3000 | http://gitea.local:3000 |
-| Gitea SSH | `pyme-gitea-1` | 172.19.0.5 / 172.18.0.5 | 2222 | ssh://git@gitea.local:2222 |
-| Nextcloud | `pyme-nextcloud-1` | 172.19.0.3 / 172.18.0.3 | 8081 | http://nextcloud.local:8081 |
-| Uptime Kuma | `pyme-kuma-1` | 172.18.0.2 (frontend) | 3001 | http://kuma.local:3001 |
-| MariaDB | `pyme-db-1` | 172.19.0.2 (backend) | — | solo red interna |
-| Host EC2 | — | 172.31.26.14 (privada) | 22 | 54.234.247.236 (pública) |
+| Nginx | `pyme-nginx-1` | 80, 443 | **80, 443** | `https://<nombre>` |
+| Joomla | `pyme-joomla-1` | 80 | — | `https://joomla.local` |
+| Gitea web | `pyme-gitea-1` | 3000 | — | `https://gitea.local` |
+| Gitea SSH | `pyme-gitea-1` | 22 | **2222** | `ssh://git@gitea.local:2222` |
+| Nextcloud | `pyme-nextcloud-1` | 80 | — | `https://nextcloud.local` |
+| Uptime Kuma | `pyme-kuma-1` | 3001 | — | `https://kuma.local` |
+| MariaDB | `pyme-db-1` | 3306 | — | solo red `backend` |
+| Host EC2 | — | 22 | **22** | `ssh -i web2026.pem EC2PRO@98.94.7.190` |
 
 Redes Docker:
 
 | Red | Subred | `internal` | Contenedores |
 |---|---|---|---|
-| `pyme_frontend` | 172.18.0.0/16 | no | Joomla, Gitea, Nextcloud, Kuma |
+| `pyme_frontend` | 172.18.0.0/16 | no | Nginx, Joomla, Gitea, Nextcloud, Kuma |
 | `pyme_backend` | 172.19.0.0/16 | sí | MariaDB, Joomla, Gitea, Nextcloud |
 
-Resolución por nombre: entradas en `/etc/hosts` del servidor y de los clientes
-(ver README). No se ha desplegado dnsmasq.
+> La IP pública de una instancia EC2 sin Elastic IP cambia al detenerla y
+> arrancarla. En la entrega se usa `98.94.7.190`; si cambia, hay que actualizar
+> la línea de `/etc/hosts` del cliente. Los nombres y el certificado no cambian.
 
 ## 5. Despliegue
 
@@ -108,45 +124,46 @@ Resolución por nombre: entradas en `/etc/hosts` del servidor y de los clientes
 ```text
 pyme-infra/
 ├── docker-compose.yml
-├── .env                 # secretos, fuera de Git
-├── .env.example         # plantilla sin secretos
+├── .env                     # secretos, fuera de Git
+├── .env.example             # plantilla sin secretos
 ├── .gitignore
-├── 01-setup-entorno.sh
-├── 02-setup-usuarios.sh
-├── 03-setup-firewall.sh
+├── 01-setup-entorno.sh      # Docker, certificado, compose y espera HTTPS
+├── 02-setup-usuarios.sh     # usuarios, grupos, permisos y ajustes del proxy
+├── 03-gen-cert.sh           # certificado autofirmado multi-SAN
+├── 03-setup-firewall.sh     # UFW + DOCKER-USER
 ├── db-init/01-create-dbs.sh
-└── docs/{MEMORIA.md,ESTUDIO.md}
+├── nginx/conf.d/pyme.conf   # virtual hosts HTTPS
+├── certs/                   # certificado y clave (NO se versiona)
+└── docs/{MEMORIA.md,ESTUDIO.md,EVIDENCIAS.md}
 ```
 
 ### 5.2 Docker Compose
 
 Puntos clave del `docker-compose.yml`:
 
-- `name: pyme`: fija el nombre del proyecto. Los volúmenes se llaman
-  `pyme_*`, por lo que mover el directorio del proyecto no los recrea.
-- `db`:
-  - Solo red `backend` y **sin `ports`**: no hay puerto publicado.
-  - `healthcheck` con `healthcheck.sh --connect --innodb_initialized`.
-  - Volumen `db_data` y montaje de solo lectura `./db-init`.
-- Aplicaciones:
-  - `depends_on: db: { condition: service_healthy }`: no arrancan hasta que
-    MariaDB acepta conexiones.
-  - Joomla y Nextcloud publican el puerto 80 interno como 8080/8081.
-  - Gitea publica 3000 (web) y 2222 (SSH).
+- `name: pyme` fija el nombre del proyecto; los volúmenes se llaman `pyme_*`.
+- `db`: solo red `backend`, sin `ports`, `healthcheck` con
+  `healthcheck.sh --connect --innodb_initialized` y volumen `db_data`.
+- Aplicaciones: `depends_on: db: { condition: service_healthy }`; no arrancan
+  hasta que MariaDB acepta conexiones.
+- Joomla, Nextcloud y Kuma usan `expose` (80/3001) y ya no publican puertos.
+- Gitea publica solo `2222:22`; su web queda en `expose: 3000`.
+- `nginx`: imagen `nginx:alpine`, publica `80:80` y `443:443`, monta en solo
+  lectura `./nginx/conf.d` y `./certs`, y depende de las cuatro aplicaciones.
 - `backend.internal: true`: sin ruta por defecto ni NAT.
+- `restart: unless-stopped` en todos los servicios: el stack vuelve a arrancar
+  tras un reinicio de la instancia.
 
 ### 5.3 Inicialización de la base de datos
 
 `db-init/01-create-dbs.sh` se ejecuta **solo la primera vez** que se inicializa
-el volumen. Crea:
-
-- Bases de datos `joomla`, `gitea`, `nextcloud` (utf8mb4).
-- Usuarios `joomla_db`, `gitea_db`, `nextcloud_db` con acceso desde `%`.
-- `GRANT ALL` únicamente sobre la base de datos de cada usuario.
+el volumen. Crea las bases `joomla`, `gitea` y `nextcloud` (utf8mb4), los usuarios
+`joomla_db`, `gitea_db` y `nextcloud_db` con acceso desde `%`, y `GRANT ALL`
+únicamente sobre la base de datos de cada usuario.
 
 El script es idempotente: usa `CREATE ... IF NOT EXISTS` y `ALTER USER` para
-alinear la contraseña con `.env` si el usuario ya existía. Así se puede relanzar
-manualmente sin borrar el volumen:
+alinear la contraseña con `.env` si el usuario ya existía. Se puede relanzar sin
+borrar el volumen:
 
 ```bash
 docker exec -i pyme-db-1 bash -s < db-init/01-create-dbs.sh
@@ -154,10 +171,57 @@ docker exec -i pyme-db-1 bash -s < db-init/01-create-dbs.sh
 
 ### 5.4 Orden de despliegue
 
-1. `./01-setup-entorno.sh` — comprueba/instala Docker, levanta el compose y
-   espera a que los servicios respondan.
-2. `./02-setup-usuarios.sh` — crea usuarios, grupos, repositorio y carpetas.
+1. `./01-setup-entorno.sh` — comprueba/instala Docker, llama a
+   `03-gen-cert.sh`, levanta el compose y espera a que los servicios respondan
+   por HTTPS. También fija `behind_loadbalancer=1` en Joomla.
+2. `./02-setup-usuarios.sh` — crea usuarios, grupos, repositorio y carpetas;
+   aplica los ajustes de Nextcloud detrás del proxy con `occ`.
 3. `sudo ./03-setup-firewall.sh` — activa UFW y las reglas `DOCKER-USER`.
+
+### 5.5 Reverse proxy y TLS
+
+`nginx/conf.d/pyme.conf` define:
+
+- Un `server` HTTP en 80 que devuelve `301 https://$host$request_uri`.
+- Un `server` HTTPS por defecto que devuelve `444` si el nombre no coincide.
+- Un `server` por nombre (`joomla.local`, `nextcloud.local`, `gitea.local`,
+  `kuma.local`) con su `proxy_pass` y cabeceras `Host`, `X-Real-IP`,
+  `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` y
+  `X-Forwarded-Port`.
+- `resolver 127.0.0.11 valid=10s ipv6=off;` y `proxy_pass` con variables para
+  que nginx vuelva a resolver los nombres de contenedor y no conserve IPs
+  antiguas tras un `docker compose up -d`.
+- Soporte de WebSocket para Uptime Kuma (`Upgrade`/`Connection` y
+  `proxy_read_timeout 3600s`).
+- Límites de subida: 64 MB en Joomla, 512 MB en Gitea y sin límite en Nextcloud.
+
+El certificado se genera con `03-gen-cert.sh`:
+
+```text
+subject = C=ES, ST=Lab, L=Lab, O=PYME, CN=pyme.local
+SAN     = joomla.local, nextcloud.local, gitea.local, kuma.local
+validez = 365 días (hasta 2027-12-06)
+clave   = certs/server.key, modo 600
+```
+
+El script es idempotente: si el certificado sigue vigente, no lo regenera.
+`certs/`, `*.key` y `*.pem` están excluidos de Git. Al ser autofirmado, el
+navegador muestra un aviso la primera vez; es el comportamiento esperado en el
+laboratorio.
+
+### 5.6 Resolución por nombre
+
+En el servidor, `/etc/hosts` contiene:
+
+```text
+127.0.0.1 joomla.local gitea.local nextcloud.local kuma.local
+```
+
+En el equipo cliente se añade la IP pública actual:
+
+```text
+98.94.7.190 joomla.local gitea.local nextcloud.local kuma.local
+```
 
 ## 6. Usuarios y permisos
 
@@ -170,7 +234,8 @@ docker exec -i pyme-db-1 bash -s < db-init/01-create-dbs.sh
 | `nextcloud` | `nextcloud_db` | `NEXTCLOUD_DB_PASSWORD` (.env) |
 | — | `root` | `MARIADB_ROOT_PASSWORD` (.env), solo administración |
 
-Ninguna aplicación usa `root`.
+Ninguna aplicación usa `root`. Las contraseñas no se reproducen en esta memoria
+ni en el repositorio.
 
 ### 6.2 Joomla
 
@@ -189,7 +254,9 @@ joomla_editor   Editor
 joomla_lector   Registered
 ```
 
-Las tres contraseñas se validaron con `password_verify()` de PHP: `bool(true)`.
+Las tres contraseñas se validaron con `password_verify()` de PHP y la sesión de
+administración se comprobó por HTTPS (`POST 303` a
+`/administrator/index.php`).
 
 ### 6.3 Gitea
 
@@ -199,7 +266,7 @@ Las tres contraseñas se validaron con `password_verify()` de PHP: `bool(true)`.
 | `gitea_editor` | Colaborador `write` en `pyme/docs` |
 | `gitea_lector` | Colaborador `read` en `pyme/docs` |
 
-Verificación real:
+Verificación real por API:
 
 ```text
 gitea_admin login:  gitea_admin
@@ -207,12 +274,8 @@ gitea_editor login: gitea_editor
 gitea_lector login: gitea_lector
 editor permission: {"permission":"write", ...}
 lector permission: {"permission":"read", ...}
-```
 
-Prueba de escritura real contra la API de contenidos:
-
-```text
-lector escribe fichero: 403  (user should have a permission to write to the target branch)
+lector escribe fichero: 403
 editor escribe fichero: 201
 editor borra fichero:   200
 ```
@@ -225,7 +288,7 @@ editor borra fichero:   200
 | `nextcloud_editor` | `editores` |
 | `nextcloud_lector` | `lectores` |
 
-Carpetas compartidas (`groupfolders`):
+Carpetas compartidas con `groupfolders`:
 
 | Carpeta | `editores` | `lectores` |
 |---|---|---|
@@ -233,19 +296,14 @@ Carpetas compartidas (`groupfolders`):
 | `Edicion` | lectura + escritura + borrado | sin acceso |
 
 Permisos en base de datos (bits de groupfolders): `editores = 15` (read, write,
-create, delete), `lectores = 1` (read).
-
-Pruebas DAV reales:
+create, delete), `lectores = 1` (read). Pruebas DAV a través del proxy HTTPS:
 
 ```text
-editor put Documentacion:    201
-editor delete Documentacion: 204
-lector put Documentacion:    403
-lector put Edicion:          404
+editor PUT Documentacion:    201
+editor DELETE Documentacion: 204
+lector PUT Documentacion:    403
+lector PUT Edicion:          404
 ```
-
-El listado DAV del editor muestra `Documentacion/` y `Edicion/`; el del lector
-solo muestra `Documentacion/`.
 
 ## 7. Seguridad
 
@@ -254,12 +312,11 @@ solo muestra `Documentacion/`.
 ```text
 Status: active
 Default: deny (incoming), allow (outgoing), deny (routed)
-22/tcp    ALLOW IN
-8080/tcp  ALLOW IN
-8081/tcp  ALLOW IN
-3000/tcp  ALLOW IN
-3001/tcp  ALLOW IN
-2222/tcp  ALLOW IN
+
+22/tcp    ALLOW IN    # pyme-22
+80/tcp    ALLOW IN    # pyme-80
+443/tcp   ALLOW IN    # pyme-443
+2222/tcp  ALLOW IN    # pyme-2222
 ```
 
 Antes de activarlo se comprobó que la regla de 22/tcp existía. Tras activarlo se
@@ -272,13 +329,12 @@ Docker inserta sus reglas en `FORWARD` y se salta las reglas de entrada de UFW.
 Para que la política del firewall también cubra los puertos publicados se usa la
 cadena `DOCKER-USER`:
 
-```bash
-iptables -F DOCKER-USER
-for p in 8080 8081 3000 3001 2222; do
-  iptables -A DOCKER-USER -i ens5 -p tcp -m conntrack --ctorigdstport "$p" -j RETURN
-done
-iptables -A DOCKER-USER -i ens5 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-iptables -A DOCKER-USER -i ens5 -j DROP
+```text
+RETURN tcp -- ens5 ctorigdstport 80
+RETURN tcp -- ens5 ctorigdstport 443
+RETURN tcp -- ens5 ctorigdstport 2222
+RETURN all -- ens5 ctstate RELATED,ESTABLISHED
+DROP   all -- ens5
 ```
 
 Detalle importante: en `DOCKER-USER` el paquete **ya ha pasado por DNAT**, por lo
@@ -286,42 +342,47 @@ que `--dports` vería el puerto del contenedor (80, 3000, 22…) y no el puerto
 público. Por eso se filtra con `--ctorigdstport` (puerto original). La primera
 versión con `--dports` bloqueó todo el tráfico y se detectó en las pruebas.
 
+Las reglas de `DOCKER-USER` no son persistentes por sí mismas. Tras un reinicio
+del host hay que volver a ejecutar `sudo ./03-setup-firewall.sh` (el script es
+idempotente) para restaurarlas. UFW sí queda activo y persistente.
+
 ### 7.3 Aislamiento de la base de datos
 
 - `docker port pyme-db-1` no devuelve nada.
 - `pyme_backend` tiene `internal=true`.
-- Desde un contenedor en `frontend`:
-
-```text
-nc: bad address 'db'
-frontend -> db:3306 rc=1
-```
-
-- Desde un contenedor en `backend` (control positivo):
-
-```text
-backend -> db:3306 rc=0
-```
-
+- Desde un contenedor en `frontend`, el nombre `db` no resuelve y
+  `frontend -> db:3306` devuelve error.
+- Desde un contenedor en `backend` (control positivo), `backend -> db:3306`
+  funciona.
 - En el host no hay ningún proceso escuchando en 3306.
-- Desde Internet, `54.234.247.236:3306` está cerrado/filtrado.
+- Desde Internet, `98.94.7.190:3306` está cerrado/filtrado.
 
-### 7.4 Secretos y SSH
+### 7.4 TLS y exposición
 
-- `.env`, `*.pem` y `*.key` están en `.gitignore`; `.env.example` no contiene
-  secretos.
+- Solo nginx publica 80/443; las aplicaciones usan `expose`.
+- HTTP devuelve `301` a HTTPS; no hay contenido mixto en Joomla, Gitea ni
+  Nextcloud.
+- El `server` HTTPS por defecto devuelve `444` para nombres no configurados.
+- Protocolos permitidos: TLS 1.2 y TLS 1.3.
+- El certificado es autofirmado y se acepta como excepción en el laboratorio.
+
+### 7.5 Secretos y SSH
+
+- `.env`, `*.pem`, `*.key`, `certs/` y `*.bak` están en `.gitignore`;
+  `.env.example` no contiene secretos.
 - Las contraseñas de bases de datos no aparecen en `docker-compose.yml`: se
   inyectan desde `.env`.
 - El acceso es con clave SSH, usuario `EC2PRO` (no root) y `sudo` con contraseña.
 - No se ha modificado `/etc/ssh/sshd_config`.
 - fail2ban ya estaba activo; no se ha tocado.
 
-### 7.5 Actualizaciones del sistema
+### 7.6 Actualizaciones del sistema
 
 Se aplicaron las actualizaciones disponibles con `apt-get upgrade` (0 paquetes
-pendientes al finalizar). Se instaló el kernel `7.0.0-1021-aws`; el sistema
-sigue ejecutando `7.0.0-1018-aws` hasta el próximo reinicio, que se hará en una
-ventana de mantenimiento para no cambiar la IP pública sin coordinación.
+pendientes al finalizar). El kernel `7.0.0-1021-aws` ya está **en ejecución**
+tras el reinicio de la instancia; el paquete `7.0.0-1018-aws` sigue instalado,
+pero no está en uso. El reinicio cambió la IP pública, un comportamiento normal
+al no haber Elastic IP.
 
 ## 8. Incidencias y soluciones
 
@@ -330,27 +391,25 @@ ventana de mantenimiento para no cambiar la IP pública sin coordinación.
 **Síntoma.** Joomla y Gitea reiniciaban en bucle:
 
 ```text
-MySQL Connection Error: (1045) Access denied for user 'joomla_db'@'172.19.0.4' (using password: YES)
-ORM engine initialization attempt #1/10 failed. Error: 1045 ... 'gitea_db'@'172.19.0.5'
+MySQL Connection Error: (1045) Access denied for user 'joomla_db'@'172.19.0.4'
+ORM engine initialization attempt #1/10 failed. Error: 1045 ... 'gitea_db'
 ```
 
 **Diagnóstico.** El volumen `pyme_db_data` ya existía cuando se añadieron los
 scripts de inicialización; `db-init/` estaba vacío en el primer arranque. Por
-eso MariaDB solo tenía el usuario `root` y las bases de datos de las aplicaciones
-no se habían creado.
+eso MariaDB solo tenía el usuario `root` y las bases de las aplicaciones no se
+habían creado.
 
-**Solución.**
+**Solución.** Se copió `01-create-dbs.sh` a `db-init/`, se hizo idempotente con
+`CREATE ... IF NOT EXISTS` + `ALTER USER`, se recreó el contenedor `db` para que
+montara la nueva ruta y se ejecutó el script sobre el volumen existente:
 
-1. Se copió `01-create-dbs.sh` a `db-init/` y se hizo idempotente con
-   `CREATE ... IF NOT EXISTS` + `ALTER USER`.
-2. Se recreó el contenedor `db` para que montara la nueva ruta.
-3. Se ejecutó el script sobre el volumen existente:
-   `docker exec -i pyme-db-1 bash -s < db-init/01-create-dbs.sh`.
-4. Se reiniciaron Joomla y Gitea.
+```bash
+docker exec -i pyme-db-1 bash -s < db-init/01-create-dbs.sh
+```
 
 **Resultado.** Gitea arrancó y ejecutó sus migraciones; Joomla completó la
-instalación. Los usuarios `joomla_db`, `gitea_db` y `nextcloud_db` existen con
-permisos solo sobre su base de datos.
+instalación. Los tres usuarios existen con permisos solo sobre su base.
 
 ### Incidencia 2 — Joomla en bucle por `.joomla-initializing`
 
@@ -413,14 +472,8 @@ docker compose exec -u www-data nextcloud php occ maintenance:install \
   --data-dir /var/www/html/data
 ```
 
-Después se configuraron los dominios de confianza:
-
-```bash
-occ config:system:set trusted_domains 0 --value=nextcloud.local
-occ config:system:set trusted_domains 1 --value=localhost
-```
-
-**Resultado.** `{"installed":true, ...}` y acceso por `http://nextcloud.local:8081`.
+Después se configuraron los dominios de confianza con `occ`.
+**Resultado.** `{"installed":true, ...}` y acceso por `https://nextcloud.local`.
 
 ### Incidencia 5 — Script de usuarios: `$2: unbound variable` y permisos de groupfolders
 
@@ -436,9 +489,10 @@ token `create` y `write` solo concedía lectura/escritura/creación, sin borrado
   `PERMISSION_UPDATE | PERMISSION_CREATE | PERMISSION_DELETE`.
 - `make_folder` tolera que la carpeta ya exista y recupera su id.
 
-**Resultado.** Script idempotente; editor puede crear y borrar, lector solo leer.
+**Resultado.** Script idempotente; el editor puede crear y borrar, el lector solo
+leer.
 
-### Incidencia 6 — UFW/Docker bloqueaba los puertos publicados
+### Incidencia 6 — UFW/Docker bloqueaba los puertos publicados (etapa HTTP)
 
 **Síntoma.** Tras activar UFW, los puertos 3000/8080/3001 dejaron de responder
 desde fuera y `DOCKER-USER` mostraba paquetes en la regla `DROP`.
@@ -448,41 +502,187 @@ desde fuera y `DOCKER-USER` mostraba paquetes en la regla `DROP`.
 (80, 3000, 22). Ningún paquete coincidía y todos caían en `DROP`.
 
 **Solución.** Cambiar el match a `-m conntrack --ctorigdstport <puerto>`.
-**Resultado.** El tráfico vuelve a pasar solo por los puertos permitidos; se
-verificó con una nueva sesión SSH y con `curl` externo a 8081.
+**Resultado.** El tráfico volvió a pasar solo por los puertos permitidos.
+
+### Incidencia 7 — 502 Bad Gateway tras recrear los contenedores
+
+**Síntoma.** Tras `docker compose up -d`, Joomla y Kuma respondían 200 pero Gitea
+y Nextcloud devolvían 502. Los logs de nginx mostraban conexiones a IPs antiguas:
+
+```text
+connect() failed (111: Connection refused) while connecting to upstream,
+upstream: "http://172.18.0.3:3000/" (gitea.local)
+connect() failed (111: Connection refused) while connecting to upstream,
+upstream: "http://172.18.0.5:80/" (nextcloud.local)
+```
+
+**Causa.** `proxy_pass http://gitea:3000` resuelve el nombre al arrancar nginx y
+guarda la IP. Al recrear los contenedores, Docker les asignó otras IP y nginx
+seguía apuntando a las antiguas.
+
+**Solución.** Se añadió `resolver 127.0.0.11 valid=10s ipv6=off;` y se pasó a
+variables (`set $gitea_upstream http://gitea:3000; proxy_pass $gitea_upstream;`)
+para que nginx vuelva a resolver. Se reinició nginx.
+
+**Resultado.** Los cuatro nombres devolvieron 200 y el login/API/DAV/WebSocket
+siguieron funcionando.
+
+### Incidencia 8 — La imagen de Nextcloud no aplica las variables del proxy
+
+**Síntoma.** El compose declaraba `NEXTCLOUD_TRUSTED_PROXIES`,
+`OVERWRITEPROTOCOL`, `OVERWRITEHOST` y `OVERWRITECLIURL`, pero la imagen oficial
+no las procesa.
+
+**Causa.** El entrypoint de `nextcloud:apache` solo trata
+`NEXTCLOUD_TRUSTED_DOMAINS`; el resto de claves debe fijarse en
+`config/config.php` con `occ`.
+
+**Solución.** `02-setup-usuarios.sh` fija con `occ config:system:set`:
+
+```bash
+occ config:system:set trusted_domains 0 --value=nextcloud.local
+occ config:system:set trusted_proxies 0 --value="$FRONTEND_SUBNET"
+occ config:system:set overwriteprotocol --value=https
+occ config:system:set overwritehost --value=nextcloud.local
+occ config:system:set overwrite.cli.url --value=https://nextcloud.local
+```
+
+La subred se lee de `pyme_frontend` para no hardcodearla. En el compose se
+mantienen las variables como documentación y se avisa de que la imagen no las
+aplica.
+
+### Incidencia 9 — Joomla no tenía `behind_loadbalancer`
+
+**Síntoma.** `configuration.php` solo contenía `force_ssl = 0` y `live_site = ''`;
+no existía `behind_loadbalancer`, por lo que Joomla podía generar enlaces
+`http://` al estar detrás de TLS.
+
+**Causa.** La instalación automática de la imagen no añade esa opción.
+
+**Solución.**
+
+```bash
+docker compose exec -u www-data joomla php cli/joomla.php \
+  config:set behind_loadbalancer=1
+```
+
+Se añadió la misma orden a `01-setup-entorno.sh`. Resultado:
+`public $behind_loadbalancer = '1';`. `force_ssl` se deja en `0` porque nginx ya
+fuerza el 301 de HTTP a HTTPS; activarlo añadiría otra redirección sin necesidad.
+
+### Incidencia 10 — Los puertos 80/443 estaban bloqueados por UFW/DOCKER-USER
+
+**Síntoma.** nginx respondía correctamente por `127.0.0.1:443`, pero desde fuera
+los puertos 80 y 443 no conectaban.
+
+**Causa.** UFW solo tenía reglas para los puertos antiguos y la cadena
+`DOCKER-USER` solo permitía `8080, 8081, 3000, 3001, 2222`; el `DROP` final
+descartaba el 80/443.
+
+**Solución.** Se actualizó `03-setup-firewall.sh` para permitir `22, 80, 443,
+2222` en UFW y `80, 443, 2222` en `DOCKER-USER`, y se ejecutó.
+**Resultado.** HTTPS externo 200, HTTP externo 301 y puertos antiguos cerrados.
+
+### Incidencia 11 — Aviso de certificado autofirmado (esperado)
+
+**Síntoma.** El navegador advierte que el certificado no es de confianza y
+`curl` sin `-k` falla.
+
+**Causa.** El certificado está autofirmado; no lo firma una CA pública.
+
+**Solución.** Es el comportamiento esperado en el laboratorio: aceptar la
+excepción en el navegador o usar `curl -k`. En producción se sustituiría por un
+certificado de Let's Encrypt. No es un fallo del despliegue.
 
 ## 9. Pruebas de funcionamiento
 
-### 9.1 Servicios por HTTP (desde el servidor)
+### 9.1 Estado de contenedores
+
+```text
+NAME               STATUS                   PORTS
+pyme-db-1          Up (healthy)             3306/tcp
+pyme-gitea-1       Up                       3000/tcp, 0.0.0.0:2222->22/tcp
+pyme-joomla-1      Up                       80/tcp
+pyme-kuma-1        Up (healthy)             3001/tcp
+pyme-nextcloud-1   Up                       80/tcp
+pyme-nginx-1       Up                       0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp
+```
+
+Solo nginx publica 80/443; Gitea publica 2222. El resto usa `expose`.
+
+### 9.2 HTTPS y HTTP desde el servidor
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}" http://joomla.local:8080/
-curl -s -o /dev/null -w "%{http_code}" http://gitea.local:3000/
-curl -s -o /dev/null -w "%{http_code}" http://nextcloud.local:8081/status.php
-curl -s -o /dev/null -w "%{http_code}" http://kuma.local:3001/
+for h in joomla.local nextcloud.local gitea.local kuma.local; do
+  curl -k -s -o /dev/null -L -m 15 \
+    --resolve "$h:443:127.0.0.1" -w "$h %{http_code}\n" "https://$h/"
+done
 ```
-
-Resultados:
 
 ```text
-Joomla       200
-Gitea        200
-Nextcloud    200  {"installed":true, ...}
-Kuma         302  (redirección a /dashboard)
+joomla.local      200
+nextcloud.local   200  (redirige a /login)
+gitea.local       200
+kuma.local        200  (redirige a /dashboard)
 ```
 
-### 9.2 Estado de contenedores
+HTTP solo redirige:
 
 ```text
-NAME               STATUS
-pyme-db-1          Up (healthy)
-pyme-gitea-1       Up
-pyme-joomla-1      Up
-pyme-kuma-1        Up (healthy)
-pyme-nextcloud-1   Up
+joomla.local       301 https://joomla.local/
+nextcloud.local    301 https://nextcloud.local/
+gitea.local        301 https://gitea.local/
+kuma.local         301 https://kuma.local/
 ```
 
-### 9.3 Base de datos inaccesible desde fuera
+### 9.3 Pruebas externas con la IP pública actual
+
+Desde el equipo cliente, usando `--resolve` contra `98.94.7.190`:
+
+```text
+joomla.local       final=200 redirects=0
+nextcloud.local    final=200 redirects=1
+gitea.local        final=200 redirects=0
+kuma.local         final=200 redirects=1
+
+HTTP: los cuatro nombres devuelven 301 a https://<nombre>/
+```
+
+Puertos:
+
+```text
+22    ABIERTO
+80    ABIERTO
+443   ABIERTO
+2222  ABIERTO
+8080  cerrado/bloqueado
+8081  cerrado/bloqueado
+3000  cerrado/bloqueado
+3001  cerrado/bloqueado
+```
+
+### 9.4 Sesiones, API, DAV y WebSocket
+
+```text
+Gitea API /api/v1/user:  gitea_admin 200, gitea_editor 200, gitea_lector 200
+Nextcloud PROPFIND DAV:   nextcloud_admin 207, nextcloud_editor 207, nextcloud_lector 207
+Joomla administrator:     POST 303 -> /administrator/index.php; sesión autenticada
+Kuma WebSocket:           HTTP 101 Switching Protocols
+Joomla password_verify:   joomla_admin OK, joomla_editor OK, joomla_lector OK
+```
+
+### 9.5 Permisos de Nextcloud a través del proxy
+
+```text
+editor PUT Documentacion:    201
+editor DELETE Documentacion: 204
+lector PUT Documentacion:    403
+lector PUT Edicion:          404
+editor PUT Edicion:          201
+editor DELETE Edicion:       204
+```
+
+### 9.6 Aislamiento de la base de datos
 
 ```text
 docker port pyme-db-1            -> (sin salida)
@@ -490,36 +690,48 @@ backend.internal                 -> true
 frontend -> db:3306              -> rc=1 (nombre no resuelto)
 backend -> db:3306               -> rc=0
 host escuchando en 3306          -> no
-Internet -> 54.234.247.236:3306  -> cerrado/filtrado
+Internet -> 98.94.7.190:3306     -> cerrado/filtrado
 ```
 
-### 9.4 Firewall
+### 9.7 Firewall y certificado
 
 ```text
-Status: active
-Default: deny (incoming), allow (outgoing), deny (routed)
-22, 8080, 8081, 3000, 3001, 2222/tcp ALLOW IN
+UFW: active; 22, 80, 443 y 2222/tcp ALLOW IN
+DOCKER-USER: RETURN 80, 443, 2222; RELATED,ESTABLISHED; DROP final
 ```
 
-Segunda sesión SSH tras activar UFW:
+Certificado servido con SNI:
 
 ```text
-SSH NUEVA OK: EC2PRO
+subject=C=ES, ST=Lab, L=Lab, O=PYME, CN=pyme.local
+X509v3 Subject Alternative Name:
+    DNS:joomla.local, DNS:nextcloud.local, DNS:gitea.local, DNS:kuma.local
+notAfter=Dec  6 22:11:53 2027 GMT
 ```
 
-### 9.5 Pruebas externas y Security Group
+### 9.8 Sintaxis, idempotencia y Security Group
 
-Desde el equipo de desarrollo, tras activar UFW:
+```text
+bash -n 01-setup-entorno.sh      OK
+bash -n 02-setup-usuarios.sh     OK
+bash -n 03-setup-firewall.sh     OK
+bash -n 03-gen-cert.sh           OK
+docker compose config --quiet    OK
+```
 
-- `8081` respondió `200` (se añadió la IP pública a `trusted_domains` para
-  facilitar las pruebas). Esto demuestra conectividad.
-- `3000`, `8080`, `3001` y `2222` no recibieron tráfico en el servidor porque el
-  **Security Group de AWS** aún no los permite desde esa IP. No es un fallo del
-  despliegue: las pruebas locales y el `nat DOCKER` confirman que los servicios
-  escuchan.
+`02-setup-usuarios.sh` se ejecutó de nuevo sin errores: los usuarios ya existían,
+las carpetas se recuperaron por id y los permisos se reaplicaron. El certificado
+no se regeneró al estar vigente.
 
-Pendiente por parte del administrador de AWS: abrir 8080, 8081, 3000, 3001 y
-2222/tcp (además de 22) en el Security Group.
+Security Group de AWS (estado final que debe reflejar):
+
+```text
+22/tcp    abierto (SSH)
+80/tcp    abierto (HTTP -> 301)
+443/tcp   abierto (HTTPS)
+2222/tcp  abierto (SSH de Gitea)
+8080/8081/3000/3001  cerrados
+```
 
 ## 10. Reparto de tareas
 
@@ -533,6 +745,7 @@ Plantilla para completar por la pareja:
 | Joomla (instalación y usuarios) | | |
 | Gitea (instalación, repo y permisos) | | |
 | Nextcloud (grupos y carpetas) | | |
+| Reverse proxy, TLS y certificado | | |
 | UFW y `DOCKER-USER` | | |
 | Scripts de automatización | | |
 | README, memoria y estudio | | |
@@ -543,17 +756,42 @@ Plantilla para completar por la pareja:
 
 ## 11. Pendiente
 
-1. **Security Group:** abrir 8080, 8081, 3000, 3001 y 2222/tcp (22 ya está).
-2. **Git:** configurar el remoto y hacer `push`; el repositorio local ya tiene
+1. **Git:** configurar el remoto y hacer `push`; el repositorio local ya tiene
    commits descriptivos. Falta que el segundo miembro aporte sus commits.
-3. **Fuera de alcance:** copias de seguridad, reverse proxy/HTTPS, LDAP y
-   plataforma intermedia.
+2. **Security Group:** confirmar en AWS que solo están abiertos 22, 80, 443 y
+   2222, y que 8080/8081/3000/3001 están cerrados.
+3. **Tras reiniciar el host:** volver a ejecutar `sudo ./03-setup-firewall.sh`
+   para restaurar `DOCKER-USER` (UFW ya persiste).
+4. **Fuera del alcance mínimo:** copias de seguridad, certificado de una CA
+   pública, LDAP/SSO y alta disponibilidad. Si se necesita una IP fija, asignar
+   una Elastic IP.
 
 ## 12. Conclusiones
 
 El despliegue cumple los requisitos mínimos: tres servicios operativos y
-accesibles por nombre, base de datos aislada, tres roles por servicio, dos
-grupos y dos carpetas con permisos distintos en Nextcloud, firewall activo y
-secretos fuera del repositorio. Las incidencias principales (error 1045,
-bloqueo de Joomla, políticas de contraseñas, instalación de Nextcloud y la
-interacción UFW/Docker) quedaron documentadas con su diagnóstico y solución.
+accesibles por nombre, base de datos aislada, tres roles por servicio, dos grupos
+y dos carpetas con permisos distintos en Nextcloud, firewall activo y secretos
+fuera del repositorio. Además, se ha añadido un reverse proxy HTTPS que reduce la
+superficie expuesta a 80/443/2222 y unifica el acceso por nombre.
+
+Las incidencias principales quedaron documentadas con su diagnóstico y solución:
+error 1045, bloqueo de Joomla, políticas de contraseñas, instalación de
+Nextcloud, interacción UFW/Docker, caché DNS de nginx, variables del proxy
+ignoradas por Nextcloud, `behind_loadbalancer` de Joomla y bloqueo de 80/443.
+El sistema quedó verificado externamente con la IP `98.94.7.190` y el kernel
+`7.0.0-1021-aws` en ejecución.
+
+## Anexo A — Checklist de entrega
+
+```text
+[ ] Security Group: 22, 80, 443, 2222 abiertos; 8080/8081/3000/3001 cerrados
+[ ] /etc/hosts del cliente: 98.94.7.190 joomla.local gitea.local nextcloud.local kuma.local
+[ ] HTTPS: los cuatro nombres devuelven 200
+[ ] HTTP: los cuatro nombres devuelven 301
+[ ] Puertos antiguos: sin respuesta
+[ ] UFW: active; solo 22, 80, 443, 2222
+[ ] DOCKER-USER: allowlist 80, 443, 2222
+[ ] Certificado: aviso de autofirmado aceptado
+[ ] Git: cambios del proxy commiteados; sin .env, certs/ ni *.key
+[ ] Remoto/push y commits del compañero (pendiente)
+```
