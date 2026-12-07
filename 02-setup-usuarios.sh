@@ -45,16 +45,19 @@ gitea_user gitea_admin --admin
 gitea_user gitea_editor
 gitea_user gitea_lector
 
-API="http://localhost:3000/api/v1"
+# La API se consulta por HTTPS a traves de nginx. --resolve evita depender de
+# /etc/hosts y -k acepta el certificado autofirmado.
+API="https://gitea.local/api/v1"
 AUTH="gitea_admin:$P"
 J='Content-Type: application/json'
-curl -s -u "$AUTH" -H "$J" -X POST "$API/orgs" \
+gapi() { curl -ksS --resolve gitea.local:443:127.0.0.1 -u "$AUTH" "$@"; }
+gapi -H "$J" -X POST "$API/orgs" \
   -d '{"username":"pyme","visibility":"private"}' >/dev/null && info "organizacion pyme"
-curl -s -u "$AUTH" -H "$J" -X POST "$API/orgs/pyme/repos" \
+gapi -H "$J" -X POST "$API/orgs/pyme/repos" \
   -d '{"name":"docs","private":true,"auto_init":true}' >/dev/null && info "repo pyme/docs"
-curl -s -u "$AUTH" -H "$J" -X PUT "$API/repos/pyme/docs/collaborators/gitea_editor" \
+gapi -H "$J" -X PUT "$API/repos/pyme/docs/collaborators/gitea_editor" \
   -d '{"permission":"write"}' >/dev/null && info "gitea_editor -> write"
-curl -s -u "$AUTH" -H "$J" -X PUT "$API/repos/pyme/docs/collaborators/gitea_lector" \
+gapi -H "$J" -X PUT "$API/repos/pyme/docs/collaborators/gitea_lector" \
   -d '{"permission":"read"}' >/dev/null && info "gitea_lector -> read"
 
 # =====================================================================
@@ -105,5 +108,25 @@ else
   info "No se pudieron crear las carpetas (¿app groupfolders no instalada?)."
   info "Revisa: $DC exec -u www-data nextcloud php occ app:list | grep groupfolders"
 fi
+
+# --- Reverse proxy HTTPS ----------------------------------------------
+# La imagen oficial no aplica NEXTCLOUD_TRUSTED_PROXIES ni OVERWRITE*; se
+# fijan aqui con occ para que el ajuste sea reproducible. La subred se lee
+# de la red real de Docker para no hardcodearla.
+say "Nextcloud detras del proxy HTTPS"
+FRONTEND_SUBNET=$($DOCKER network inspect pyme_frontend \
+  --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+occ config:system:set trusted_domains 0 --value=nextcloud.local >/dev/null 2>&1 \
+  && info "trusted_domains[0] = nextcloud.local"
+if [ -n "$FRONTEND_SUBNET" ]; then
+  occ config:system:set trusted_proxies 0 --value="$FRONTEND_SUBNET" >/dev/null 2>&1 \
+    && info "trusted_proxies = $FRONTEND_SUBNET"
+else
+  info "AVISO: no se pudo detectar la subred de pyme_frontend"
+fi
+occ config:system:set overwriteprotocol --value=https >/dev/null 2>&1
+occ config:system:set overwritehost --value=nextcloud.local >/dev/null 2>&1
+occ config:system:set overwrite.cli.url --value=https://nextcloud.local >/dev/null 2>&1
+info "overwriteprotocol=https, overwritehost=nextcloud.local"
 
 say "Usuarios listos. Contrasenas en .env: APP_PASSWORD (admins), JOOMLA_PASSWORD (Joomla) y NEXTCLOUD_PASSWORD (usuarios Nextcloud)."

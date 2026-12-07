@@ -10,6 +10,7 @@ instancia **EC2 Ubuntu**. Incluye:
 | Nextcloud | Repositorio documental | `nextcloud:apache` |
 | MariaDB | Base de datos compartida | `mariadb:11` |
 | Uptime Kuma | Monitorización (ya existente) | `louislam/uptime-kuma:1` |
+| Nginx | Reverse proxy HTTPS (certificado autofirmado) | `nginx:alpine` |
 
 Cada aplicación usa su propio usuario de base de datos (`joomla_db`, `gitea_db`,
 `nextcloud_db`); nunca se usa `root` desde las aplicaciones. La base de datos vive
@@ -24,14 +25,18 @@ en una red Docker interna sin puertos publicados.
 ├── docker-compose.yml
 ├── .env.example              # plantilla SIN secretos
 ├── .gitignore                # excluye .env y claves
-├── 01-setup-entorno.sh       # Docker + despliegue + fail2ban opcional
-├── 02-setup-usuarios.sh      # usuarios, grupos y permisos
+├── 01-setup-entorno.sh       # Docker + certificado + despliegue + fail2ban
+├── 02-setup-usuarios.sh      # usuarios, grupos, permisos y ajustes del proxy
+├── 03-gen-cert.sh            # certificado autofirmado multi-SAN (idempotente)
 ├── 03-setup-firewall.sh      # UFW + reglas DOCKER-USER
+├── nginx/conf.d/pyme.conf    # virtual hosts HTTPS (un server{} por nombre)
+├── certs/                    # certificado y clave (NO se versiona)
 ├── db-init/
 │   └── 01-create-dbs.sh      # crea BBDD y usuarios en el primer arranque
 └── docs/
     ├── MEMORIA.md
-    └── ESTUDIO.md
+    ├── ESTUDIO.md
+    └── EVIDENCIAS.md
 ```
 
 ## Requisitos
@@ -41,7 +46,8 @@ en una red Docker interna sin puertos publicados.
 - Acceso SSH por clave con un usuario administrador no root (con `sudo`).
 - Salida a Internet (descarga de imágenes y de la app `groupfolders`).
 - En el Security Group de AWS deben estar abiertos:
-  **22/tcp, 8080/tcp, 8081/tcp, 3000/tcp, 3001/tcp y 2222/tcp**.
+  **22/tcp, 80/tcp, 443/tcp y 2222/tcp**. Los puertos 8080, 8081, 3000 y 3001
+  ya no se publican; deben cerrarse en el Security Group.
 
 ## Puesta en marcha desde cero
 
@@ -54,10 +60,11 @@ cp .env.example .env
 chmod 600 .env
 ${EDITOR:-nano} .env
 
-# 2. Levantar el entorno (instala Docker si falta y espera a los servicios)
+# 2. Levantar el entorno (genera el certificado si falta, instala Docker si
+#    falta y espera a los servicios por HTTPS)
 ./01-setup-entorno.sh
 
-# 3. Crear usuarios, grupos, repositorio y carpetas compartidas
+# 3. Crear usuarios, grupos, repositorio, carpetas y ajustes del proxy
 ./02-setup-usuarios.sh
 
 # 4. Activar firewall y reglas de Docker
@@ -72,25 +79,38 @@ Notas:
 - Joomla 5 exige contraseñas de **12 caracteres o más** para el administrador.
 - Nextcloud exige **10 caracteres o más** para los usuarios creados con `occ`.
 - Si no se quiere tocar fail2ban, poner `INSTALL_FAIL2BAN="no"` en `.env`.
+- `03-gen-cert.sh` crea `certs/server.crt` y `certs/server.key` (365 días, SAN
+  para los cuatro nombres). Es idempotente: no regenera si el certificado sigue
+  vigente. `certs/` y `*.key` están excluidos de Git.
+- El certificado es **autofirmado**: el navegador mostrará un aviso de
+  seguridad la primera vez. Es esperado; se acepta la excepción.
 
 ## Acceso por nombre
 
 Añadir en `/etc/hosts` del equipo cliente (sustituir por la IP pública actual):
 
 ```text
-54.234.247.236  joomla.local gitea.local nextcloud.local kuma.local
+98.94.7.190  joomla.local gitea.local nextcloud.local kuma.local
 ```
 
 En el propio servidor se añade la misma lista apuntando a `127.0.0.1`.
 
+> La IP pública actual es `98.94.7.190`. Al no haber Elastic IP, cambia si se
+> detiene y arranca la instancia; en ese caso hay que actualizar esta línea en el
+> cliente. Los nombres, el certificado y la configuración no cambian.
+
 | Servicio | URL | Puerto host | Red |
 |---|---|---|---|
-| Joomla | http://joomla.local:8080 | 8080 | frontend + backend |
-| Gitea web | http://gitea.local:3000 | 3000 | frontend + backend |
+| Joomla | https://joomla.local | 443 (nginx) | frontend + backend |
+| Gitea web | https://gitea.local | 443 (nginx) | frontend + backend |
 | Gitea SSH | ssh://git@gitea.local:2222 | 2222 | frontend + backend |
-| Nextcloud | http://nextcloud.local:8081 | 8081 | frontend + backend |
-| Uptime Kuma | http://kuma.local:3001 | 3001 | frontend |
+| Nextcloud | https://nextcloud.local | 443 (nginx) | frontend + backend |
+| Uptime Kuma | https://kuma.local | 443 (nginx) | frontend |
 | MariaDB | — (sin puerto publicado) | — | backend (internal) |
+
+El puerto 80 solo responde con un `301` hacia `https://`. Los antiguos puertos
+8080, 8081, 3000 y 3001 ya no están publicados; solo son accesibles desde la red
+Docker `frontend` a través de nginx.
 
 ## Usuarios y roles
 
@@ -115,15 +135,18 @@ Nextcloud:
 
 ## Seguridad
 
-- **Secretos fuera de Git**: `.env`, `*.pem` y `*.key` están en `.gitignore`.
-  `.env.example` solo contiene placeholders.
+- **Secretos fuera de Git**: `.env`, `*.pem`, `*.key`, `certs/` y `*.bak` están
+  en `.gitignore`. `.env.example` solo contiene placeholders.
 - **Base de datos aislada**: `db` solo está en la red `backend` (`internal: true`)
   y no publica puertos. Las aplicaciones la alcanzan por el nombre `db`.
-- **UFW**: política de entrada `deny`, salida `allow`; solo se abren 22, 8080,
-  8081, 3000, 3001 y 2222.
+- **TLS**: nginx termina HTTPS en el 443 con un certificado autofirmado
+  multi-SAN; el 80 solo redirige con `301`. Las aplicaciones ya no publican
+  puertos al exterior.
+- **UFW**: política de entrada `deny`, salida `allow`; solo se abren 22, 80, 443
+  y 2222.
 - **DOCKER-USER**: Docker publica puertos saltándose UFW; se añade una allowlist
-  por puerto original (`--ctorigdstport`) y se descarta el resto del tráfico
-  entrante hacia contenedores.
+  por puerto original (`--ctorigdstport`) para 80, 443 y 2222, y se descarta el
+  resto del tráfico entrante hacia contenedores.
 - **SSH**: acceso solo con clave, sin root. `sshd_config` no se modifica.
 - **fail2ban**: ya estaba configurado; no se ha modificado.
 
@@ -142,10 +165,29 @@ docker compose restart joomla
 git pull
 docker compose up -d
 
+# Comprobar HTTPS por nombre (sin depender de /etc/hosts)
+for h in joomla.local nextcloud.local gitea.local kuma.local; do
+  curl -kI --resolve "$h:443:127.0.0.1" "https://$h/"
+done
+
 # Comprobar el firewall
 sudo ufw status verbose
 sudo iptables -L DOCKER-USER -n -v
 ```
+
+## Tras reiniciar el host
+
+Los contenedores tienen `restart: unless-stopped` y UFW persiste, pero las reglas
+de `DOCKER-USER` no son persistentes. Después de un reinicio hay que restaurarlas:
+
+```bash
+cd /home/EC2PRO/pyme-infra
+sudo ./03-setup-firewall.sh
+```
+
+El script es idempotente y vuelve a dejar UFW y `DOCKER-USER` en el estado final
+(22, 80, 443 y 2222 permitidos; resto descartado). Si la instancia se detuvo y
+arrancó, la IP pública puede haber cambiado: actualizar `/etc/hosts` del cliente.
 
 ## Solución de problemas
 
@@ -201,8 +243,53 @@ docker compose exec -u www-data nextcloud php occ maintenance:install \
   --data-dir /var/www/html/data
 ```
 
+### El navegador avisa del certificado
+
+Es normal: el certificado es autofirmado y no lo firma una CA pública. Aceptar
+la excepción o usar `curl -k`. En producción se sustituiría por un certificado
+de Let's Encrypt.
+
+### `502 Bad Gateway` en nginx
+
+Síntoma: nginx responde 502 en un nombre. Causa: el servicio de destino no está
+arrancado o no está en la red `frontend`. Solución:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 nginx
+docker compose logs --tail=100 joomla   # o gitea/nextcloud/kuma
+docker compose up -d
+```
+
+### Nextcloud redirige en bucle o genera enlaces `http://`
+
+Comprobar los ajustes del proxy:
+
+```bash
+docker compose exec -u www-data nextcloud php occ config:system:get trusted_proxies
+docker compose exec -u www-data nextcloud php occ config:system:get overwriteprotocol
+docker compose exec -u www-data nextcloud php occ config:system:get overwritehost
+```
+
+Deben ser la subred de `pyme_frontend`, `https` y `nextcloud.local`. Se
+reaplican ejecutando `./02-setup-usuarios.sh`.
+
+### Joomla genera enlaces `http://`
+
+Comprobar `behind_loadbalancer`:
+
+```bash
+docker compose exec -u www-data joomla php cli/joomla.php config:get behind_loadbalancer
+```
+
+Debe valer `1`. Se aplica al ejecutar `./01-setup-entorno.sh` o con
+`config:set behind_loadbalancer=1`.
+
 ## Pendiente
 
-- Abrir en el Security Group de AWS los puertos indicados en *Requisitos*.
-- Configurar el remoto de Git y hacer `git push`.
-- Las copias de seguridad y el reverse proxy quedan fuera del alcance mínimo.
+- Confirmar en el Security Group de AWS que están abiertos **22, 80, 443 y
+  2222** y cerrados **8080, 8081, 3000 y 3001**. El firewall del host y el
+  compose ya bloquean los antiguos, pero conviene retirarlos también en AWS.
+- Configurar el remoto de Git y hacer `git push` (pendiente del compañero).
+- Las copias de seguridad quedan fuera del alcance mínimo.
+- Si se necesita una IP fija entre reinicios, asignar una **Elastic IP**.

@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 IFACE="${IFACE:-$(ip -4 route get 1.1.1.1 | awk '{print $5; exit}')}"
-PORTS=(22 8080 8081 3000 3001 2222)
+PORTS=(22 80 443 2222)
 
 if ! command -v ufw >/dev/null 2>&1; then
   $SUDO apt-get update -qq
@@ -19,6 +19,17 @@ fi
 
 $SUDO ufw default deny incoming
 $SUDO ufw default allow outgoing
+
+# Cierra las reglas de la etapa anterior (puertos 8080/8081/3000/3001).
+# Se borra por numero para eliminar tambien las reglas IPv6.
+for p in 8080 8081 3000 3001; do
+  while $SUDO ufw status numbered | grep -qE "\[[ 0-9]+\] ${p}/tcp"; do
+    num=$($SUDO ufw status numbered | grep -E "\[[ 0-9]+\] ${p}/tcp" | head -1 \
+      | sed -E 's/^\[[ ]*([0-9]+)\].*/\1/')
+    $SUDO ufw --force delete "$num" >/dev/null
+  done
+done
+
 for p in "${PORTS[@]}"; do
   $SUDO ufw allow "${p}/tcp" comment "pyme-${p}" >/dev/null
 done
@@ -38,7 +49,7 @@ $SUDO ufw reload >/dev/null
 $SUDO iptables -F DOCKER-USER
 # OJO: en DOCKER-USER el paquete ya paso por DNAT, asi que --dports veria el
 # puerto del contenedor (80, 22...). Filtramos por el puerto original.
-for p in 8080 8081 3000 3001 2222; do
+for p in 80 443 2222; do
   $SUDO iptables -A DOCKER-USER -i "$IFACE" -p tcp \
     -m conntrack --ctorigdstport "$p" -j RETURN
 done

@@ -24,20 +24,28 @@ if [ ! -f .env ]; then
 fi
 set -a; source .env; set +a
 
-# --- 3. Levantar contenedores -----------------------------------------
+# --- 3. Certificado autofirmado ---------------------------------------
+say "Generando certificado autofirmado (si falta o caduca)"
+./03-gen-cert.sh
+
+# --- 4. Levantar contenedores -----------------------------------------
 say "Levantando contenedores (la primera vez descarga imagenes, tarda)"
 $DC pull
 $DC up -d
 
-# --- 4. Esperar a que respondan ---------------------------------------
-wait_for() {   # nombre, url, texto a buscar (opcional)
-  local name="$1" url="$2" pat="${3:-}"
+# --- 5. Esperar a que respondan por HTTPS -----------------------------
+# Se usa --resolve para no depender de /etc/hosts y -k por el certificado
+# autofirmado. Todo el trafico web entra por nginx en el 443.
+wait_for() {   # nombre, host, ruta, texto a buscar (opcional)
+  local name="$1" host="$2" path="${3:-/}" pat="${4:-}"
   echo -n "Esperando a $name"
   for _ in $(seq 1 120); do
     if [ -n "$pat" ]; then
-      curl -fsS -m 5 "$url" 2>/dev/null | grep -q "$pat" && { echo " OK"; return 0; }
+      curl -kfsS -m 5 --resolve "$host:443:127.0.0.1" "https://$host$path" 2>/dev/null \
+        | grep -q "$pat" && { echo " OK"; return 0; }
     else
-      code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$url" || true)
+      code=$(curl -ks -o /dev/null -m 5 -w '%{http_code}' \
+        --resolve "$host:443:127.0.0.1" "https://$host$path" || true)
       [[ "$code" =~ ^(200|301|302|303)$ ]] && { echo " OK"; return 0; }
     fi
     echo -n "."; sleep 5
@@ -45,12 +53,27 @@ wait_for() {   # nombre, url, texto a buscar (opcional)
   echo " TIMEOUT. Mira: $DC logs $name"; return 1
 }
 say "Esperando a los servicios (Joomla y Nextcloud se instalan solos, 2-5 min)"
-wait_for gitea     http://localhost:3000/
-wait_for joomla    http://localhost:8080/
-wait_for nextcloud http://localhost:8081/status.php 'installed":true'
-wait_for kuma      http://localhost:3001/
+wait_for gitea     gitea.local     /
+wait_for joomla    joomla.local    /
+wait_for nextcloud nextcloud.local /status.php 'installed":true'
+wait_for kuma      kuma.local      /
 
-# --- 5. fail2ban (opcional) -------------------------------------------
+# --- 6. Ajustes de las aplicaciones para HTTPS ------------------------
+# Joomla debe saber que hay un proxy delante para generar enlaces https.
+say "Ajustando Joomla para HTTPS tras el proxy"
+for _ in $(seq 1 60); do
+  $DC exec -T joomla test -f /var/www/html/configuration.php >/dev/null 2>&1 && break
+  sleep 5
+done
+if $DC exec -T joomla test -f /var/www/html/configuration.php >/dev/null 2>&1; then
+  $DC exec -T -u www-data joomla php /var/www/html/cli/joomla.php \
+    config:set behind_loadbalancer=1 >/dev/null
+  echo "behind_loadbalancer=1 (enlaces https; nginx fuerza el 301)"
+else
+  echo "AVISO: configuration.php no existe aun; revisa la instalacion de Joomla."
+fi
+
+# --- 7. fail2ban (opcional) -------------------------------------------
 if [ "${INSTALL_FAIL2BAN:-no}" = "yes" ]; then
   say "Instalando fail2ban (proteccion de SSH)"
   sudo apt-get update -qq
