@@ -1,10 +1,11 @@
 # Memoria técnica — Despliegue de servicios empresariales virtualizados
 
+**Nombres:** Julian Felipe Eraso Adarme · Guillermo Laguarda Sanchis · Jhon Mora<br>
 **Proyecto:** PYME con Joomla, Gitea y Nextcloud sobre Docker Compose<br>
 **Plataforma:** AWS EC2, Ubuntu Server 26.04 LTS<br>
 **Fecha:** 7 de diciembre de 2026<br>
 **IP pública:** `98.94.7.190` (no elástica; cambia si se detiene y arranca la instancia)<br>
-**Repositorio:** `pyme-infra` (Git local; remoto y push pendientes)
+**Repositorio:** [juleraada/pyme-infra](https://github.com/juleraada/pyme-infra)
 
 ---
 
@@ -735,31 +736,29 @@ Security Group de AWS (estado final que debe reflejar):
 
 ## 10. Reparto de tareas
 
-Plantilla para completar por la pareja:
-
-| Bloque | Miembro A | Miembro B |
-|---|---|---|
-| Infraestructura EC2, SSH y Docker | | |
-| `docker-compose.yml` y redes | | |
-| Inicialización de MariaDB y error 1045 | | |
-| Joomla (instalación y usuarios) | | |
-| Gitea (instalación, repo y permisos) | | |
-| Nextcloud (grupos y carpetas) | | |
-| Reverse proxy, TLS y certificado | | |
-| UFW y `DOCKER-USER` | | |
-| Scripts de automatización | | |
-| README, memoria y estudio | | |
-| Defensa oral | | |
+| Bloque | Julian | Guillermo | Jhon |
+|---|---|---|---|
+| Infraestructura EC2, SSH y Docker | ✔ | | |
+| `docker-compose.yml` y redes | ✔ | | |
+| Inicialización de MariaDB y error 1045 | ✔ | | |
+| Joomla (instalación y usuarios) | | ✔ | |
+| Gitea (instalación, repo y permisos) | | ✔ | |
+| Nextcloud (grupos y carpetas) | | | ✔ |
+| Reverse proxy, TLS y certificado | ✔ | | |
+| UFW y `DOCKER-USER` | ✔ | | |
+| Scripts de automatización | ✔ | | |
+| README, memoria y estudio | ✔ | ✔ | ✔ |
+| Defensa oral | ✔ | ✔ | ✔ |
 
 > Cada miembro debe realizar commits propios en el repositorio. La nota
 > individual se ajusta con la defensa y los commits.
 
 ## 11. Pendiente
 
-1. **Git:** configurar el remoto y hacer `push`; el repositorio local ya tiene
-   commits descriptivos. Falta que el segundo miembro aporte sus commits.
-2. **Security Group:** confirmar en AWS que solo están abiertos 22, 80, 443 y
-   2222, y que 8080/8081/3000/3001 están cerrados.
+1. **Git:** repositorio publicado en GitHub. Faltan los commits propios de
+   Guillermo y Jhon para acreditar la participación individual.
+2. **Security Group:** confirmado en AWS: 22, 80, 443 y 2222 abiertos;
+   8080/8081/3000/3001 cerrados.
 3. **Tras reiniciar el host:** volver a ejecutar `sudo ./03-setup-firewall.sh`
    para restaurar `DOCKER-USER` (UFW ya persiste).
 4. **Fuera del alcance mínimo:** copias de seguridad, certificado de una CA
@@ -784,14 +783,14 @@ El sistema quedó verificado externamente con la IP `98.94.7.190` y el kernel
 ## Anexo A — Checklist de entrega
 
 ```text
-[ ] Security Group: 22, 80, 443, 2222 abiertos; 8080/8081/3000/3001 cerrados
-[ ] /etc/hosts del cliente: 98.94.7.190 joomla.local gitea.local nextcloud.local kuma.local
-[ ] HTTPS: los cuatro nombres devuelven 200
-[ ] HTTP: los cuatro nombres devuelven 301
-[ ] Puertos antiguos: sin respuesta
-[ ] UFW: active; solo 22, 80, 443, 2222
-[ ] DOCKER-USER: allowlist 80, 443, 2222
-[ ] Certificado: aviso de autofirmado aceptado
-[ ] Git: cambios del proxy commiteados; sin .env, certs/ ni *.key
-[ ] Remoto/push y commits del compañero (pendiente)
+[x] Security Group: 22, 80, 443, 2222 abiertos; 8080/8081/3000/3001 cerrados
+[x] /etc/hosts del cliente: 98.94.7.190 joomla.local gitea.local nextcloud.local kuma.local
+[x] HTTPS: los cuatro nombres devuelven 200
+[x] HTTP: los cuatro nombres devuelven 301
+[x] Puertos antiguos: sin respuesta
+[x] UFW: active; solo 22, 80, 443, 2222
+[x] DOCKER-USER: allowlist 80, 443, 2222
+[x] Certificado: aviso de autofirmado asumido
+[x] Git: repositorio publicado; sin .env, certs/ ni *.key
+[ ] Commits de Guillermo y Jhon
 ```
